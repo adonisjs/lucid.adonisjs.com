@@ -16,7 +16,7 @@ For the generation workflow itself (when `schema:generate` runs, adopting legacy
 
 ## Anatomy of a generated schema class
 
-When migrations run, Lucid writes one class per table to `database/schema.ts`. Each class extends `BaseModel`, exposes a readonly `$columns` tuple of column names, and declares every column with the appropriate `@column` decorator.
+When migrations run, Lucid writes one class per table to `database/schema.ts`. Each class extends `BaseModel` (or the [base model of your schema rules](#using-a-custom-base-model)), exposes a readonly `$columns` tuple of column names, and declares every column with the appropriate `@column` decorator.
 
 ```ts
 // title: database/schema.ts
@@ -506,7 +506,7 @@ tables
 
 <dd>
 
-Per-table rules. Each table entry can define its own `types`, `columns`, `skipColumns`, and `primaryKey` that apply only to that table.
+Per-table rules. Each table entry can define its own `types`, `columns`, `skipColumns`, `primaryKey`, and `baseModel` that apply only to that table.
 
 The key is the table name or `<schema>.<table>`, as in `excludeTables`. A `<schema>.<table>` key, for example `'app.orders'`, applies only to the table of that schema. A table name key, for example `orders`, applies to the table of that name in each schema. When both keys match a table, the rules of the `<schema>.<table>` key win.
 
@@ -521,6 +521,18 @@ primaryKey
 <dd>
 
 A function that decides how primary keys are represented for every table. Receives the table name, detected primary key column names, and the full column metadata. See [Customizing primary key detection](#customizing-primary-key-detection).
+
+</dd>
+
+<dt>
+
+baseModel
+
+</dt>
+
+<dd>
+
+The class that every schema class extends, as `{ name, source }`. Defaults to `{ name: 'BaseModel', source: '@adonisjs/lucid/orm' }`. See [Using a custom base model](#using-a-custom-base-model).
 
 </dd>
 
@@ -872,6 +884,63 @@ export default {
 :::note
 If you define a column rule (under `columns`) for the column that happens to be the primary key, the column rule wins and the `primaryKey` rule is skipped for that column.
 :::
+
+### Using a custom base model
+
+Schema classes extend `BaseModel` from `@adonisjs/lucid/orm` by default. When your models share behavior through their own base class, set `baseModel` so the schema classes extend that class instead. `name` is the class name, which the module must export as a named export, and `source` is the module to import it from.
+
+```ts
+// title: database/schema_rules.ts
+import { type SchemaRules } from '@adonisjs/lucid/types/schema_generator'
+
+export default {
+  baseModel: { name: 'AppModel', source: '#models/app_model' },
+} satisfies SchemaRules
+```
+
+The base class must extend `BaseModel` itself. With this rule, every schema class extends `AppModel`:
+
+```ts
+// title: database/schema.ts
+import { AppModel } from '#models/app_model'
+import { column } from '@adonisjs/lucid/orm'
+
+export class UserSchema extends AppModel {
+  // ...
+}
+```
+
+A table-level `baseModel` overrides the global rule for that table only. Like the other table rules, the key can be a table name or `<schema>.<table>`.
+
+```ts
+// title: database/schema_rules.ts
+export default {
+  baseModel: { name: 'AppModel', source: '#models/app_model' },
+  tables: {
+    audit_logs: {
+      baseModel: { name: 'AuditModel', source: '#models/audit_model' },
+    },
+  },
+} satisfies SchemaRules
+```
+
+The `column` decorator is always imported from `@adonisjs/lucid/orm`. If the package of your base model ships its own `column` decorator, import it under another name in your rules and use that name in `decorators`:
+
+```ts
+// title: database/schema_rules.ts
+export default {
+  baseModel: { name: 'Model', source: '@acme/orm' },
+  types: {
+    json: {
+      tsType: 'Record<string, any>',
+      decorators: [{ name: '@acmeColumn.json' }],
+      imports: [{ source: '@acme/orm', namedImports: ['column as acmeColumn'] }],
+    },
+  },
+} satisfies SchemaRules
+```
+
+Lucid adds the `columnName` argument only to decorators whose name starts with `@column`. For a column whose name does not convert back from camelCase, for example `player1_id`, add a table column rule that passes `columnName` in `args`.
 
 ## Overriding columns on the model
 
