@@ -371,6 +371,8 @@ export default dbConfig
 
 For rotating credentials, set `password` to a function that returns a string or a promise of a string. The driver calls it when it needs to authenticate a new connection.
 
+When you use a password callback, set `host`, `port`, `user`, and `database` individually. If you also set `connectionString`, `pg` replaces the callback with the password from the URL, even when the URL omits the password.
+
 - Set `application_name` to identify the app in the database. You can also set `fallback_application_name`, `client_encoding`, and `options`.
 - Set time limits in milliseconds with `connectionTimeoutMillis`, `statement_timeout`, `query_timeout`, `lock_timeout`, and `idle_in_transaction_session_timeout`.
 - Configure the transport with `keepAlive`, `keepAliveInitialDelayMillis`, `stream`, `sslnegotiation`, `enableChannelBinding`, and `pipeline`.
