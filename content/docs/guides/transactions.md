@@ -320,9 +320,19 @@ trx.after('rollback', () => {
 })
 ```
 
-`after` hooks support both synchronous and asynchronous handlers and run sequentially in the order they were registered. Because the hooks run after the commit has already been durably written, any error thrown inside a hook is swallowed to avoid surfacing a failure on a transaction the caller already saw succeed. Handle errors inside the hook itself rather than relying on them to propagate.
+Lucid runs `after` hooks one at a time and waits for each asynchronous hook to finish. Handle errors inside the hook. Lucid does not propagate hook errors to the caller because the transaction has already committed or rolled back.
 
 The transaction client is also a Node `EventEmitter` and emits `commit` and `rollback` events during the commit/rollback lifecycle. The `after` hooks cover the post-commit side effect use case; reach for `trx.on(...)` only when you specifically need the synchronous, pre-hook notification.
+
+### Hooks in nested transactions
+
+Committing a [savepoint](#savepoints) leaves its changes open to a later rollback. For example, if you register a welcome email with `after('commit')` inside a nested transaction, Lucid waits until the outermost transaction commits before sending it.
+
+When a child transaction commits, it appends both sets of hooks to its parent. Each parent that commits passes the hooks up in turn. If the outermost transaction commits, Lucid runs the commit hooks.
+
+When a transaction rolls back, Lucid immediately runs its own rollback hooks and any it inherited from committed children. It passes no hooks to its parent. If the parent later commits, the rolled-back child's commit hooks never run.
+
+The order depends on when the child commits. Suppose the parent registers hook `A`, the child registers `B` and `C` and commits, and the parent then registers `D`. For either outcome, Lucid runs the matching hooks in order `A`, `B`, `C`, `D`.
 
 ## Next steps
 
