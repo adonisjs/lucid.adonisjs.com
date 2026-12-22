@@ -96,18 +96,23 @@ When set to `true`, Lucid attaches a listener to the `db:query` event that prett
 
 ## Drivers
 
-Each connection must specify a `client` value matching a supported database driver. Lucid installs the required driver package when you run the configure command with `--db`, and you can also install it manually.
+Each connection must specify a `client` value matching a supported database driver. Install the package for the client you use. You can use the configure command with `--db` for supported clients or install the package manually. You do not need to install other drivers for TypeScript to check your config.
 
 | Database | Client | Package |
 | --- | --- | --- |
 | SQLite | `better-sqlite3` | `better-sqlite3` |
-| SQLite | `sqlite3` | `sqlite3` |
+| SQLite | `sqlite3`, `sqlite` | `sqlite3` |
 | LibSQL | `libsql` | `@libsql/sqlite3` |
 | MySQL | `mysql2` | `mysql2` |
-| PostgreSQL | `pg` | `pg` |
+| MySQL (legacy) | `mysql` | `mysql` |
+| PostgreSQL | `pg`, `postgres`, `postgresql` | `pg` |
+| Amazon Redshift | `redshift` | `pg` |
+| Oracle | `oracledb` | `oracledb` |
 | MSSQL | `mssql` | `tedious` |
 
-For connections that use a network database (MySQL, PostgreSQL, MSSQL), the `connection` object accepts a common set of fields: `host`, `port`, `user`, `password`, and `database`. Each driver adds its own options on top of these, documented in the sections below.
+Set `client` first. TypeScript will suggest the fields for that driver inside `connection`. Network databases share `port`, `user`, `password`, and `database`. Use `host` for the hostname, except on MSSQL, where you use `server`.
+
+Driver conversions change the values your application receives. Keep the column types on your models in sync with those values. For example, if you enable `jsonStrings` on `mysql2`, declare the JSON column as a string or parse it in the model. Lucid does not infer model types from the connection config.
 
 ### SQLite
 
@@ -162,19 +167,19 @@ flags
 
 <dd>
 
-Driver-specific array of flags. Refer to the driver documentation for `sqlite3` or `better-sqlite3` for supported values.
+With `sqlite3`, `sqlite`, and `libsql`, Knex adds these flags to `OPEN_READWRITE` and `OPEN_CREATE`. Use the names of driver constants, such as `['OPEN_URI']`.
 
 </dd>
 
 <dt>
 
-mode
+options
 
 </dt>
 
 <dd>
 
-Optional driver mode, such as read-only. Refer to the driver documentation for supported values.
+Only `better-sqlite3` uses `connection.options`. Set `readonly` to open an existing database for reading, `nativeBinding` to specify a native module path, or `safeIntegers` to read integers as JavaScript `bigint` values. Knex ignores a top-level `mode` field.
 
 </dd>
 
@@ -184,7 +189,7 @@ SQLite does not support read/write replicas. The `replicas` property is not avai
 
 ### LibSQL
 
-LibSQL is a drop-in replacement for SQLite, often used with Turso for edge deployments. The config options are the same as SQLite.
+Set `filename` to a LibSQL URL. For a local file, install `sqlite3` alongside `@libsql/sqlite3` and use a `file:` URL. Local files accept the same `flags` as `sqlite3`.
 
 ```ts
 // title: config/database.ts
@@ -197,7 +202,7 @@ const dbConfig = defineConfig({
     libsql: {
       client: 'libsql',
       connection: {
-        filename: env.get('DB_DATABASE', 'tmp/db.sqlite3'),
+        filename: env.get('DB_DATABASE', 'file:tmp/db.sqlite3'),
       },
       useNullAsDefault: true,
       migrations: {
@@ -317,15 +322,24 @@ decimalNumbers
 
 <dd>
 
-When set to `true` (the `mysql2`-specific option), the driver casts `DECIMAL` and `NEWDECIMAL` columns to JavaScript numbers instead of strings. Enable this only when the loss of precision is acceptable.
+Set this to `true` on `mysql2` to read `DECIMAL` and `NEWDECIMAL` columns as JavaScript numbers. Keep the default string values when you need exact decimals. The legacy `mysql` driver ignores this option. Lucid 22.x still accepts it on `mysql` and marks it as deprecated there.
 
 </dd>
 
 </dl>
 
+Both `mysql` and `mysql2` accept `charsetNumber`, `localAddress`, `connectTimeout`, `stringifyObjects`, `insecureAuth`, `queryFormat`, `supportBigNumbers`, `bigNumberStrings`, `debug`, `trace`, `multipleStatements`, and `flags`. Pass a boolean or a callback to `typeCast` to control how the driver reads each column. Call `next()` for columns you want the driver to handle. Leave out `rowsAsArray` and `nestTables`. Lucid expects each row to be a flat object keyed by column name.
+
+The legacy `mysql` client accepts `localInfile`. The following settings apply to `mysql2` only.
+
+- Use `jsonStrings` to return JSON text and `noBackslashEscapes` when the server can use `NO_BACKSLASH_ESCAPES` mode.
+- Configure authentication with `password1`, `password2`, `password3`, `passwordSha1`, `authPlugins`, `authSwitchHandler`, `enableCleartextPlugin`, `allowPublicKeyRetrieval`, or `serverPublicKey`.
+- Configure the connection with `uri`, `stream`, `compress`, `connectAttributes`, `enableKeepAlive`, `keepAliveInitialDelay`, `maxAllowedPacket`, or `gracefulEnd`.
+- The driver also accepts `infileStreamFactory`, `maxPreparedStatements`, `namedPlaceholders`, `pipelining`, and `disableEval`. Check that your installed version supports the options you use.
+
 ### PostgreSQL
 
-Use the `pg` client for PostgreSQL and compatible services.
+Use the `pg` client for PostgreSQL and compatible services. For Amazon Redshift, set `client` to `redshift` and use the same PostgreSQL connection fields. Both use the `pg` package.
 
 ```ts
 // title: config/database.ts
@@ -355,7 +369,14 @@ const dbConfig = defineConfig({
 export default dbConfig
 ```
 
-The connection accepts the standard fields plus the following PostgreSQL-specific options.
+For rotating credentials, set `password` to a function that returns a string or a promise of a string. The driver calls it when it needs to authenticate a new connection.
+
+- Set `application_name` to identify the app in the database. You can also set `fallback_application_name`, `client_encoding`, and `options`.
+- Set time limits in milliseconds with `connectionTimeoutMillis`, `statement_timeout`, `query_timeout`, `lock_timeout`, and `idle_in_transaction_session_timeout`.
+- Configure the transport with `keepAlive`, `keepAliveInitialDelayMillis`, `stream`, `sslnegotiation`, `enableChannelBinding`, and `pipeline`.
+- Supply `types.getTypeParser` to convert column values by PostgreSQL type ID.
+
+Use the following fields to connect to a hosted database.
 
 <dl>
 
@@ -450,7 +471,14 @@ const dbConfig = defineConfig({
 export default dbConfig
 ```
 
-Note that MSSQL uses `server` instead of `host` for the hostname. The connection accepts the following driver-specific options.
+Set `connection.type` to select the Tedious authentication method. The default uses `user` or `userName` and `password`. Set the other authentication fields alongside `type`.
+
+- For `ntlm`, supply `domain`, `userName`, and `password`.
+- For `token-credential`, supply a `credential` object with a `getToken` method. For `azure-active-directory-access-token`, supply `token`.
+- For `azure-active-directory-service-principal-secret`, supply `clientId`, `clientSecret`, and `tenantId`. For `azure-active-directory-password`, supply `clientId`, `tenantId`, `userName`, and `password`.
+- The `azure-active-directory-default`, `azure-active-directory-msi-vm`, and `azure-active-directory-msi-app-service` methods accept `clientId`.
+
+Use `connection.options` for Tedious settings such as `appName`, `readOnlyIntent`, `useUTC`, `lowerCaseGuids`, `cancelTimeout`, `packetSize`, and `cryptoCredentialsDetails`. Knex also accepts an `options.mapBinding` callback to customize parameter bindings on the write client. Keep the default row format for Lucid.
 
 <dl>
 
@@ -534,7 +562,7 @@ options.isolationLevel
 
 <dd>
 
-Default isolation level for transactions. Supported values: `READ_UNCOMMITTED`, `READ_COMMITTED`, `REPEATABLE_READ`, `SERIALIZABLE`, `SNAPSHOT`.
+Default isolation level for transactions. Use a numeric value from `tedious.ISOLATION_LEVEL`.
 
 </dd>
 
@@ -552,9 +580,15 @@ Named instance of SQL Server to connect to when running multiple instances on th
 
 </dl>
 
+### Oracle
+
+Use `client: 'oracledb'`. Set `connection.connectString` or let the adapter build it from `host`, `port`, and `database`. Supply `user` and `password` or set `externalAuth` to `true`.
+
+Set `stmtCacheSize` to control the statement cache. The adapter passes `prefetchRowCount` to Oracle as `prefetchRows`. Put `fetchAsString` alongside `client` to read selected types as strings.
+
 ## Connection strings
 
-Connection strings are convenient when your hosting provider exposes credentials as a single URL. Pass the URL directly as the `connection` value.
+Connection strings are convenient when your hosting provider exposes credentials as a single URL. For PostgreSQL and Redshift, pass the URL directly as the `connection` value.
 
 ```ts
 // title: config/database.ts
@@ -626,7 +660,7 @@ connection: {
 }
 ```
 
-For **MySQL**, pass an `ssl` object with the same shape, or `{ rejectUnauthorized: false }` to skip verification for providers with untrusted certificates.
+For **MySQL**, use an SSL profile name or an object with fields such as `ca`, `cert`, `key`, and `rejectUnauthorized`. The `mysql2` client also accepts `verifyIdentity` for hostname verification, `minVersion`, `maxVersion`, `pfx`, `passphrase`, `crl`, `ciphers`, `ecdhCurve`, `sigalgs`, and `secureOptions`.
 
 ```ts
 // title: config/database.ts
@@ -766,9 +800,11 @@ const dbConfig = defineConfig({
 export default dbConfig
 ```
 
-The `replicas` property is available on MySQL, PostgreSQL, and MSSQL connections. SQLite and LibSQL do not support replicas.
+The `replicas` property is available on MySQL, PostgreSQL, Redshift, Oracle, and MSSQL connections. SQLite and LibSQL do not support replicas.
 
-Each replica block accepts the same connection shape as the main connection, plus its own optional `pool` block so that read and write pools can be tuned separately.
+Use the same driver fields in `replicas.write.connection` and each item in `replicas.read.connection`. Lucid merges each object with the main `connection`. A replica value replaces the entire field, so repeat all required settings when overriding a nested object such as `ssl`. A connection string replaces the whole connection.
+
+Set `replicas.read.pool` or `replicas.write.pool` to override individual settings from the main `pool`.
 
 Select a read or write client explicitly when a workflow needs a specific mode.
 
@@ -830,7 +866,11 @@ export default dbConfig
 
 Set `max` based on the database server capacity and the number of application processes. If you run eight Node.js processes and each process has `max: 10`, the application can open up to eighty database connections.
 
-The `pool` block accepts the following options.
+Configure pooling under `pool` for every client. Knex manages the pool, so use `pool.max` to limit connections. Driver pool fields such as `connectionLimit` do not apply.
+
+Set `destroyTimeoutMillis` to limit how long the pool waits for a connection to close. Set `maxConnectionLifetimeMillis` to retire old connections when the pool checks them. Use `maxConnectionLifetimeJitterMillis` to add a random delay so that connections expire at different times.
+
+The `pool` block also accepts the following options.
 
 <dl>
 
@@ -842,7 +882,7 @@ min
 
 <dd>
 
-Minimum number of connections kept open in the pool. Defaults to `2`.
+Minimum number of connections kept open in the pool. Defaults to `1` for SQLite and LibSQL and `2` for other clients.
 
 </dd>
 
@@ -854,7 +894,7 @@ max
 
 <dd>
 
-Maximum number of connections the pool will open before queuing new requests. Defaults to `10`.
+Maximum number of connections the pool will open before queuing new requests. Defaults to `1` for SQLite and LibSQL and `10` for other clients.
 
 </dd>
 
@@ -926,7 +966,7 @@ propagateCreateError
 
 <dd>
 
-When set to `true`, failed connection creation errors are thrown to the caller that triggered the creation. When `false` (the default), errors are swallowed and the pool keeps retrying.
+When set to `true`, failed connection creation errors are thrown to the caller that triggered the creation. Knex defaults to `true`. Set it to `false` to let the pool retry.
 
 </dd>
 
@@ -950,7 +990,7 @@ log
 
 <dd>
 
-Custom logger callback. Called with informational messages from the underlying pool library.
+The pool passes the message and log level to this callback.
 
 </dd>
 
@@ -962,7 +1002,7 @@ validate
 
 <dd>
 
-Custom validator callback invoked when a connection is checked out of the pool. Returning `false` causes the connection to be destroyed and replaced.
+Custom validator callback invoked when a connection is checked out of the pool. Return a boolean or a promise of a boolean. The pool replaces the connection when the result is `false`.
 
 </dd>
 
