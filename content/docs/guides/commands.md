@@ -4,7 +4,7 @@ summary: Reference for every Lucid Ace command, including scaffolding, migration
 
 # Commands
 
-This guide is the reference for every Ace command Lucid ships with. Commands fall into four families: `make:*` for scaffolding files, `migration:*` for applying and rolling back schema changes, `db:*` for managing the database lifecycle and its data, and `schema:*` for working with the generated `database/schema.ts` file and schema dumps.
+This guide is the reference for every Ace command Lucid ships with. Commands fall into five families: `make:*` for scaffolding files, `migration:*` for applying and rolling back schema changes, `patch:*` for running one-time database patches, `db:*` for managing the database lifecycle and its data, and `schema:*` for working with the generated `database/schema.ts` file and schema dumps.
 
 Every command accepts the flags documented below alongside AdonisJS's standard command flags (like `--help`).
 
@@ -295,6 +295,185 @@ Use the contents of the given file as the generated seeder source.
 <dd>
 
 Overwrite the file if it already exists.
+
+</dd>
+
+</dl>
+
+## make\:patch
+
+Creates a new patch file inside `database/patches`. Patches are one-time data changes, such as normalizing existing rows. Lucid prefixes the file with the next available number.
+
+```sh
+// title: terminal
+node ace make:patch normalize_emails
+// CREATE: database/patches/00001_normalize_emails.ts
+```
+
+Write your queries inside the `this.defer` callback using the query client it receives, so that they run inside the patch transaction.
+
+```ts
+// title: database/patches/00001_normalize_emails.ts
+import { BaseSchema } from '@adonisjs/lucid/schema'
+
+export default class extends BaseSchema {
+  async up() {
+    this.defer(async (db) => {
+      await db.rawQuery('UPDATE users SET email = LOWER(email)')
+    })
+  }
+}
+```
+
+When the change needs JavaScript, process the rows in batches to avoid loading the entire table in memory.
+
+```ts
+// title: database/patches/00002_clean_emails.ts
+import { BaseSchema } from '@adonisjs/lucid/schema'
+
+const BATCH_SIZE = 500
+
+export default class extends BaseSchema {
+  async up() {
+    this.defer(async (db) => {
+      let lastId = 0
+
+      while (true) {
+        const users = await db
+          .from('users')
+          .select('id', 'email')
+          .where('id', '>', lastId)
+          .orderBy('id')
+          .limit(BATCH_SIZE)
+
+        if (users.length === 0) {
+          break
+        }
+
+        for (const user of users) {
+          await db
+            .from('users')
+            .where('id', user.id)
+            .update({ email: user.email.trim().toLowerCase() })
+        }
+
+        lastId = users[users.length - 1].id
+      }
+    })
+  }
+}
+```
+
+All batches run inside a single transaction. Set `static disableTransactions = true` on the class to opt out, and make sure the patch is safe to re-run after a failure.
+
+<dl>
+
+<dt>
+
+name (argument)
+
+</dt>
+
+<dd>
+
+Name of the patch file. Lucid converts it to snake_case for the filename.
+
+</dd>
+
+<dt>
+
+--contents-from &lt;path&gt;
+
+</dt>
+
+<dd>
+
+Use the contents of the given file as the generated patch source.
+
+</dd>
+
+</dl>
+
+## patch\:run
+
+Runs every pending patch in order and records each one in the `adonis_patches` table, so a patch never runs twice. A failing patch is rolled back and stays pending, unless transactions are disabled.
+
+```sh
+// title: terminal
+node ace patch:run
+```
+
+<dl>
+
+<dt>
+
+--connection, -c &lt;name&gt;
+
+</dt>
+
+<dd>
+
+Run patches for the given connection instead of the default.
+
+</dd>
+
+<dt>
+
+--force
+
+</dt>
+
+<dd>
+
+Explicitly allow the command to run in production.
+
+</dd>
+
+<dt>
+
+--disable-locks
+
+</dt>
+
+<dd>
+
+Skip the advisory lock that serializes concurrent runs.
+
+</dd>
+
+</dl>
+
+Patches are tracked separately from migrations. Rolling back migrations does not make a patch pending again, but `migration:fresh` and `db:wipe` drop the `adonis_patches` table, so every patch becomes pending.
+
+## patch\:status
+
+Lists every patch and its status: pending, completed, or corrupt when the file is missing on disk.
+
+```sh
+// title: terminal
+node ace patch:status
+```
+
+```
++------------------------+-----------+-------+---------+
+| Name                   | Status    | Batch | Message |
++------------------------+-----------+-------+---------+
+| 00001_normalize_emails | completed | 1     |         |
+| 00002_clean_emails     | pending   | NA    |         |
++------------------------+-----------+-------+---------+
+```
+
+<dl>
+
+<dt>
+
+--connection, -c &lt;name&gt;
+
+</dt>
+
+<dd>
+
+List status for the given connection.
 
 </dd>
 
